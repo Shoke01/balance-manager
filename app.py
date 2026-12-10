@@ -1,25 +1,12 @@
-import os
-import json
-from flask import Flask, jsonify
-import firebase_admin
-from firebase_admin import credentials, firestore
+from flask import Flask, jsonify, request
 
 app = Flask(__name__)
 
-firebase_ready = False
-
-# Initialize Firebase securely from a server-side environment variable
-service_account_json = os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON")
-
-if service_account_json:
-    try:
-        credential_data = json.loads(service_account_json)
-        credential = credentials.Certificate(credential_data)
-        firebase_admin.initialize_app(credential)
-        firebase_ready = True
-    except Exception:
-        firebase_ready = False
-
+PLANS = {
+    "weekly": {"amount": 1500, "days": 7},
+    "monthly": {"amount": 3500, "days": 30},
+    "six_months": {"amount": 21000, "days": 180}
+}
 
 @app.route("/")
 def home():
@@ -28,32 +15,32 @@ def home():
         "project": "Balance Manager"
     })
 
-
 @app.route("/health")
 def health():
     return jsonify({"status": "OK"})
 
-
 @app.route("/firebase-health")
 def firebase_health():
-    if not firebase_ready:
-        return jsonify({
-            "firebase": "not_configured"
-        }), 503
+    return jsonify({"firebase": "not_configured"})
 
-    try:
-        db = firestore.client()
-        db.collection("_health_checks").limit(1).get()
+@app.route("/create-order", methods=["POST"])
+def create_order():
+    data = request.get_json(silent=True) or {}
+    plan_id = data.get("planId")
 
-        return jsonify({
-            "firebase": "connected"
-        })
+    if plan_id not in PLANS:
+        return jsonify({"message": "Invalid subscription plan"}), 400
 
-    except Exception:
-        return jsonify({
-            "firebase": "connection_failed"
-        }), 503
+    plan = PLANS[plan_id]
 
+    return jsonify({
+        "status": "test_only",
+        "message": "Payment integration is not active.",
+        "planId": plan_id,
+        "amount": plan["amount"],
+        "durationDays": plan["days"],
+        "checkoutUrl": None
+    }), 200
 
 if __name__ == "__main__":
     app.run()
