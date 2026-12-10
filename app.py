@@ -41,6 +41,21 @@ def create_order():
         "durationDays": plan["days"],
         "checkoutUrl": None
     }), 200
-
+@app.route("/plans")
+def plans():
+    return jsonify({
+        "weekly": {
+            "price": 1500,
+            "days": 7
+        },
+        "monthly": {
+            "price": 3500,
+            "days": 30
+        },
+        "six_months": {
+            "price": 21000,
+            "days": 180
+        }
+    })
 if __name__ == "__main__":
     app.run()
