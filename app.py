@@ -59,6 +59,21 @@ def test_order():
         "message": "No real payment was made"
     })
 
-
+@app.route("/plans")
+def plans():
+    return jsonify({
+        "weekly": {
+            "price": 1500,
+            "days": 7
+        },
+        "monthly": {
+            "price": 3500,
+            "days": 30
+        },
+        "six_months": {
+            "price": 21000,
+            "days": 180
+        }
+    })
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000)
