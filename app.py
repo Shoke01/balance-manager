@@ -2,8 +2,6 @@ import firebase_admin
 from firebase_admin import credentials
 from flask import Flask, jsonify, request
 
-from service.createOrderService import create_test_order
-
 app = Flask(__name__)
 
 FIREBASE_KEY_PATH = "/etc/secrets/firebase-service-account.json"
@@ -42,11 +40,24 @@ def firebase_health():
 @app.route("/test-order", methods=["POST"])
 def test_order():
     data = request.get_json(silent=True) or {}
+    plan = data.get("plan")
 
-    try:
-        return jsonify(create_test_order(data.get("plan"))), 200
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
+    plans = {
+        "weekly": {"price": 1500, "days": 7},
+        "monthly": {"price": 3500, "days": 30},
+        "six_months": {"price": 21000, "days": 180}
+    }
+
+    if plan not in plans:
+        return jsonify({"error": "Invalid subscription plan"}), 400
+
+    return jsonify({
+        "status": "test_only",
+        "plan": plan,
+        "price": plans[plan]["price"],
+        "days": plans[plan]["days"],
+        "message": "No real payment was made"
+    })
 
 
 if __name__ == "__main__":
