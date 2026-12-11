@@ -1,9 +1,10 @@
 import os
+import uuid
+from datetime import datetime, timezone
+
 import firebase_admin
 from firebase_admin import credentials, auth, firestore
 from flask import Flask, jsonify, request
-
-from service.createOrderService import create_manual_payment
 
 app = Flask(__name__)
 
@@ -11,6 +12,12 @@ FIREBASE_KEY_PATH = "/etc/secrets/firebase-service-account.json"
 
 firebase_ready = False
 db = None
+
+PLANS = {
+    "weekly": {"price": 1500, "days": 7},
+    "monthly": {"price": 3500, "days": 30},
+    "six_months": {"price": 21000, "days": 180}
+}
 
 try:
     if not firebase_admin._apps:
@@ -47,11 +54,7 @@ def firebase_health():
 
 @app.route("/plans")
 def plans():
-    return jsonify({
-        "weekly": {"price": 1500, "days": 7},
-        "monthly": {"price": 3500, "days": 30},
-        "six_months": {"price": 21000, "days": 180}
-    })
+    return jsonify(PLANS)
 
 
 @app.route("/payment-requests", methods=["POST"])
@@ -60,45 +63,54 @@ def create_payment_request():
     if not firebase_ready:
         return jsonify({"error": "Firebase unavailable"}), 503
 
-    token_header = request.headers.get("Authorization", "")
+    header = request.headers.get("Authorization", "")
 
-    if not token_header.startswith("Bearer "):
+    if not header.startswith("Bearer "):
         return jsonify({"error": "Login required"}), 401
 
-    id_token = token_header.split(" ", 1)[1]
-
     try:
-        decoded_token = auth.verify_id_token(id_token)
-        user_id = decoded_token["uid"]
-
+        decoded = auth.verify_id_token(header.split(" ", 1)[1])
+        user_id = decoded["uid"]
     except Exception:
         return jsonify({"error": "Invalid login token"}), 401
 
     data = request.get_json(silent=True) or {}
 
-    try:
-        payment = create_manual_payment(
-            plan=data.get("plan"),
-            transaction_id=data.get("transaction_id", ""),
-            user_id=user_id
-        )
+    plan = data.get("plan")
+    transaction_id = str(data.get("transaction_id", "")).strip()
 
-        db.collection("paymentRequests").document(
-            payment["payment_id"]
-        ).set(payment)
+    if plan not in PLANS:
+        return jsonify({"error": "Invalid subscription plan"}), 400
+
+    if len(transaction_id) < 4:
+        return jsonify({"error": "Valid transaction ID required"}), 400
+
+    payment_id = str(uuid.uuid4())
+
+    payment = {
+        "payment_id": payment_id,
+        "user_id": user_id,
+        "plan": plan,
+        "amount": PLANS[plan]["price"],
+        "days": PLANS[plan]["days"],
+        "transaction_id": transaction_id,
+        "payment_method": "telebirr_manual",
+        "status": "pending",
+        "created_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    try:
+        db.collection("paymentRequests").document(payment_id).set(payment)
 
         return jsonify({
             "status": "pending",
-            "payment_id": payment["payment_id"],
-            "message": "Payment request submitted for admin review."
+            "payment_id": payment_id,
+            "message": "Request submitted for review."
         }), 201
-
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
 
     except Exception as e:
         print("Payment request error:", str(e))
-        return jsonify({"error": "Could not submit payment request"}), 500
+        return jsonify({"error": "Could not save request"}), 500
 
 
 if __name__ == "__main__":
