@@ -56,7 +56,75 @@ def firebase_health():
 @app.route("/plans")
 def plans():
     return jsonify(PLANS)
+@app.after_request
+def add_cors_headers(response):
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = (
+        "Authorization, Content-Type, Accept"
+    )
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    return response
 
+
+@app.route("/admin/payment-requests", methods=["GET"])
+def list_pending_payment_requests():
+
+    if not firebase_ready:
+        return jsonify({"error": "Firebase unavailable"}), 503
+
+    admin_uid = os.getenv("BALANCE_MANAGER_ADMIN_UID")
+
+    if not admin_uid:
+        return jsonify({"error": "Admin not configured"}), 503
+
+    header = request.headers.get("Authorization", "")
+
+    if not header.startswith("Bearer "):
+        return jsonify({"error": "Login required"}), 401
+
+    try:
+        decoded = auth.verify_id_token(header.split(" ", 1)[1])
+
+        if decoded.get("uid") != admin_uid:
+            return jsonify({"error": "Admin access denied"}), 403
+
+    except Exception:
+        return jsonify({"error": "Invalid login token"}), 401
+
+    try:
+        docs = (
+            db.collection("paymentRequests")
+            .where("status", "==", "pending")
+            .stream()
+        )
+
+        requests_list = []
+
+        for doc in docs:
+            payment = doc.to_dict() or {}
+
+            requests_list.append({
+                "payment_id": doc.id,
+                "user_id": payment.get("user_id", ""),
+                "plan": payment.get("plan", ""),
+                "amount": payment.get("amount", 0),
+                "transaction_id": payment.get("transaction_id", ""),
+                "created_at": payment.get("created_at", ""),
+                "status": payment.get("status", "pending")
+            })
+
+        requests_list.sort(
+            key=lambda item: item.get("created_at", ""),
+            reverse=True
+        )
+
+        return jsonify({"requests": requests_list}), 200
+
+    except Exception as e:
+        print("Admin list requests error:", str(e))
+        return jsonify({
+            "error": "Could not load payment requests"
+        }), 500
 
 @app.route("/payment-requests", methods=["POST"])
 def create_payment_request():
