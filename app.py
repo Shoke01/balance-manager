@@ -20,6 +20,10 @@ PLANS = {
 }
 
 
+# ==========================================
+# FIREBASE INITIALIZATION
+# ==========================================
+
 try:
     if not firebase_admin._apps:
         cred = credentials.Certificate(FIREBASE_KEY_PATH)
@@ -31,6 +35,10 @@ try:
 except Exception as e:
     print("Firebase initialization failed:", str(e))
 
+
+# ==========================================
+# BASIC ROUTES
+# ==========================================
 
 @app.route("/")
 def home():
@@ -56,15 +64,27 @@ def firebase_health():
 @app.route("/plans")
 def plans():
     return jsonify(PLANS)
+
+
+# ==========================================
+# CORS
+# ==========================================
+
 @app.after_request
 def add_cors_headers(response):
     response.headers["Access-Control-Allow-Origin"] = "*"
     response.headers["Access-Control-Allow-Headers"] = (
         "Authorization, Content-Type, Accept"
     )
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Methods"] = (
+        "GET, POST, OPTIONS"
+    )
     return response
 
+
+# ==========================================
+# ADMIN: LIST PAYMENT REQUESTS
+# ==========================================
 
 @app.route("/admin/payment-requests", methods=["GET"])
 def list_pending_payment_requests():
@@ -122,9 +142,15 @@ def list_pending_payment_requests():
 
     except Exception as e:
         print("Admin list requests error:", str(e))
+
         return jsonify({
             "error": "Could not load payment requests"
         }), 500
+
+
+# ==========================================
+# CUSTOMER: CREATE PAYMENT REQUEST
+# ==========================================
 
 @app.route("/payment-requests", methods=["POST"])
 def create_payment_request():
@@ -140,21 +166,27 @@ def create_payment_request():
     try:
         decoded = auth.verify_id_token(header.split(" ", 1)[1])
         user_id = decoded["uid"]
+
     except Exception:
         return jsonify({"error": "Invalid login token"}), 401
 
     data = request.get_json(silent=True) or {}
 
     plan = data.get("plan")
+
     transaction_id = str(
         data.get("transaction_id", "")
     ).strip()
 
     if plan not in PLANS:
-        return jsonify({"error": "Invalid subscription plan"}), 400
+        return jsonify({
+            "error": "Invalid subscription plan"
+        }), 400
 
     if len(transaction_id) < 4:
-        return jsonify({"error": "Valid transaction ID required"}), 400
+        return jsonify({
+            "error": "Valid transaction ID required"
+        }), 400
 
     payment_id = str(uuid.uuid4())
 
@@ -171,7 +203,9 @@ def create_payment_request():
     }
 
     try:
-        db.collection("paymentRequests").document(payment_id).set(payment)
+        db.collection("paymentRequests").document(
+            payment_id
+        ).set(payment)
 
         return jsonify({
             "status": "pending",
@@ -181,10 +215,20 @@ def create_payment_request():
 
     except Exception as e:
         print("Payment request error:", str(e))
-        return jsonify({"error": "Could not save request"}), 500
+
+        return jsonify({
+            "error": "Could not save request"
+        }), 500
 
 
-@app.route("/admin/payment-requests/<payment_id>", methods=["POST"])
+# ==========================================
+# ADMIN: APPROVE OR REJECT PAYMENT
+# ==========================================
+
+@app.route(
+    "/admin/payment-requests/<payment_id>",
+    methods=["POST"]
+)
 def review_payment_request(payment_id):
 
     if not firebase_ready:
@@ -204,14 +248,19 @@ def review_payment_request(payment_id):
         decoded = auth.verify_id_token(header.split(" ", 1)[1])
 
         if decoded.get("uid") != admin_uid:
-            return jsonify({"error": "Admin access denied"}), 403
+            return jsonify({
+                "error": "Admin access denied"
+            }), 403
 
         reviewer_uid = decoded["uid"]
 
     except Exception:
-        return jsonify({"error": "Invalid login token"}), 401
+        return jsonify({
+            "error": "Invalid login token"
+        }), 401
 
     data = request.get_json(silent=True) or {}
+
     action = data.get("action")
 
     if action not in ["approve", "reject"]:
@@ -219,7 +268,10 @@ def review_payment_request(payment_id):
             "error": "Action must be approve or reject"
         }), 400
 
-    payment_ref = db.collection("paymentRequests").document(payment_id)
+    payment_ref = (
+        db.collection("paymentRequests")
+        .document(payment_id)
+    )
 
     try:
         transaction = db.transaction()
@@ -227,55 +279,93 @@ def review_payment_request(payment_id):
         @firestore.transactional
         def process_review(transaction):
 
-            payment_snapshot = transaction.get(payment_ref)
+            # FIX 1:
+            # transaction.get() returns a generator.
+            # Retrieve the actual document snapshot.
 
-            if not payment_snapshot.exists:
+            payment_snapshot = next(
+                iter(transaction.get(payment_ref)),
+                None
+            )
+
+            if payment_snapshot is None:
                 raise ValueError("Payment request not found")
 
-            payment = payment_snapshot.to_dict()
+            payment = payment_snapshot.to_dict() or {}
 
             if payment.get("status") != "pending":
                 raise ValueError("Request is not pending")
 
+            now = datetime.now(timezone.utc)
+
+            # ----------------------------------
+            # REJECT PAYMENT
+            # ----------------------------------
+
             if action == "reject":
+
                 transaction.update(payment_ref, {
                     "status": "rejected",
-                    "reviewed_at": datetime.now(timezone.utc),
+                    "reviewed_at": now,
                     "reviewed_by": reviewer_uid
                 })
 
-                return {"status": "rejected"}
+                return {
+                    "status": "rejected"
+                }
 
-            # Validate the stored payment information.
+            # ----------------------------------
+            # VALIDATE PAYMENT
+            # ----------------------------------
+
             plan = payment.get("plan")
 
             if plan not in PLANS:
                 raise ValueError("Invalid payment plan")
 
             if payment.get("amount") != PLANS[plan]["price"]:
-                raise ValueError("Payment amount does not match plan")
+                raise ValueError(
+                    "Payment amount does not match plan"
+                )
 
             user_id = payment.get("user_id")
 
             if not user_id:
-                raise ValueError("Payment has no associated user")
+                raise ValueError(
+                    "Payment has no associated user"
+                )
 
-            user_ref = db.collection("users").document(user_id)
-            user_snapshot = transaction.get(user_ref)
+            # ----------------------------------
+            # GET CUSTOMER DOCUMENT
+            # ----------------------------------
 
-            user_data = (
-                user_snapshot.to_dict()
-                if user_snapshot.exists else {}
+            user_ref = (
+                db.collection("users")
+                .document(user_id)
             )
 
-            now = datetime.now(timezone.utc)
+            # FIX 2:
+            # Retrieve the actual customer snapshot.
+
+            user_snapshot = next(
+                iter(transaction.get(user_ref)),
+                None
+            )
+
+            user_data = (
+                user_snapshot.to_dict() or {}
+                if user_snapshot is not None
+                else {}
+            )
+
+            # ----------------------------------
+            # SUBSCRIPTION EXPIRY CALCULATION
+            # ----------------------------------
 
             existing_expiry = user_data.get(
                 "subscriptionExpiresAt"
             )
 
-            # Extend an active subscription instead of
-            # removing the customer's remaining days.
             if isinstance(existing_expiry, datetime):
 
                 if existing_expiry.tzinfo is None:
@@ -283,7 +373,10 @@ def review_payment_request(payment_id):
                         tzinfo=timezone.utc
                     )
 
-                start_date = max(now, existing_expiry)
+                start_date = max(
+                    now,
+                    existing_expiry
+                )
 
             else:
                 start_date = now
@@ -292,7 +385,10 @@ def review_payment_request(payment_id):
                 days=PLANS[plan]["days"]
             )
 
-            # Activate the subscription.
+            # ----------------------------------
+            # ACTIVATE CUSTOMER SUBSCRIPTION
+            # ----------------------------------
+
             transaction.set(user_ref, {
                 "subscriptionStatus": "active",
                 "subscriptionPlan": plan,
@@ -300,7 +396,10 @@ def review_payment_request(payment_id):
                 "subscriptionUpdatedAt": now
             }, merge=True)
 
-            # Mark the payment as approved.
+            # ----------------------------------
+            # MARK PAYMENT AS APPROVED
+            # ----------------------------------
+
             transaction.update(payment_ref, {
                 "status": "approved",
                 "reviewed_at": now,
@@ -323,21 +422,37 @@ def review_payment_request(payment_id):
         }), 200
 
     except ValueError as e:
+
         message = str(e)
 
-        status_code = 404 if message == "Payment request not found" else 400
+        status_code = (
+            404
+            if message == "Payment request not found"
+            else 400
+        )
 
         if message == "Request is not pending":
             status_code = 409
 
-        return jsonify({"error": message}), status_code
+        return jsonify({
+            "error": message
+        }), status_code
 
     except Exception as e:
+
         print("Admin review error:", str(e))
+
         return jsonify({
             "error": "Could not review payment request"
         }), 500
 
 
+# ==========================================
+# START SERVER
+# ==========================================
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run(
+        host="0.0.0.0",
+        port=5000
+    )
